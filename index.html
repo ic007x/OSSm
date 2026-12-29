@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en" dir="data-theme">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="PR Manager - Track your GitHub and GitLab PRs, issues, and reviews">
+  <link rel="stylesheet" href="styles.css">
+  <title>PR Manager</title>
+  <style>
+    :root {
+      --bg-light: #FFFFFF;
+      --bg-dark: #000000;
+      --text-primary-light: #000000;
+      --text-primary-dark: #FFFFFF;
+      --text-secondary-light: #86868B;
+      --text-secondary-dark: #BEBEBE;
+      --divider-light: #E5E5E7;
+      --divider-dark: #3A3A3C;
+    }
+
+    [data-theme="light"] {
+      --bg: var(--bg-light);
+      --text-primary: var(--text-primary-light);
+      --text-secondary: var(--text-secondary-light);
+      --divider: var(--divider-light);
+    }
+
+    [data-theme="dark"] {
+      --bg: var(--bg-dark);
+      --text-primary: var(--text-primary-dark);
+      --text-secondary: var(--text-secondary-dark);
+      --divider: var(--divider-dark);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text-primary);
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      line-height: 1.5;
+      transition: background 0.3s ease, color 0.3s ease;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+
+  <button class="theme-toggle" aria-label="Toggle dark mode" onclick="toggleTheme()">
+    <svg id="moon-icon" style="display:none;" viewBox="0 0 24 24"><path d="M12 2a1 1 0 011 1v2a1 1 0 01-2 0V3a1 1 0 011-1zm0-6.88A11.953 11.953 0 0112 1c4.41 0 8.01.97 10.93 2.58.59.82.92 1.81.97 2.88h2a1 1 0 010 2h-2c-.05-.06-.09-.11-.13-.16C22.98 4.87 22 5.61 21.62 6.38a1 1 0 01-.74.35 11.953 11.953 0 01-3.51 1.31A12.02 12.02 0 0012 7.06c-4.41 0-8.03-.98-10.93-2.58a1 1 0 01-.35-.74 11.953 11.953 0 01-1.31-3.51 12.02 12.02 0 00.01-1.07zm0 1.88c1.82.82 3.05 1.53 4.33 2.31.59.58.93 1.25.97 2.01h-2a1 1 0 010-2h2a1 1 0 010 2zm0 0c-1.82.82-3.05 1.53-4.33 2.31a1 1 0 01-.67 1.48 11.953 11.953 0 01-2.59.55 12.02 12.02 0 00-1.07-.67zm0-6.88a1 1 0 011 1v2a1 1 0 01-2 0V3a1 1 0 011-1zM2 4.2c.58-.82 1.25-1.53 2.01-1.97.59-.35 1.06-.57 1.63-.57s1.04.22 1.63.57a5.997 5.997 0 001.97 1.07 5.997 5.997 0 00-.57 1.63 5.997 5.997 0 00-1.07.67 5.997 5.997 0 00-1.97 1.07 5.997 5.997 0 00-.57-1.63 5.997 5.997 0 00-1.63-.57z"/></svg>
+    <svg id="sun-icon" style="display:block;" viewBox="0 0 24 24"><path d="M12 2a1 1 0 011 1v2a1 1 0 01-2 0V3a1 1 0 011-1zm5.66 2.33a1 1 0 01.71.29h2a1 1 0 01.71.29c.59.04.96.25 1.19.5l.33.32c.8.75 1.18 1.78 1.19 2.73a1 1 0 11-1.98 1.07l-.33-.32c-.23-.26-.44-.51-.67-.75a1 1 0 11-.88-1.05l.32-.33c.61-.83.09-1.86-1.09-2.08a1 1 0 01-1.71-.28h-2a1 1 0 01-1.71-.28c-.59.05-1.18.26-1.65.65a1 1 0 01-1.09-.5l-.33-.32c.61-.82.07-1.86.09-2.08a1 1 0 01-1.09-.5l-.33.32c-.75.8-.8 1.81.14 2.57a1 1 0 01-.68 1.06l-.33.32c-.61.83-.9 1.62-1.29 2.17a1 1 0 11-.8.06l-.32-.33c-.8.75-1.47 1.28-2.06 1.37a1 1 0 01-1.09-.5l-.33.32c-.8.75-1.19 1.58-1.19 2.73a1 1 0 01-.19.5l-.33-.32c-.59-.05-1.18-.26-1.66-.65a1 1 0 11-1.98-1.05l.32.33c.61.82.08 1.86.1 2.08a1 1 0 01.68.28h2a1 1 0 01.68.28c.59-.05 1.17-.26 1.65-.65a1 1 0 011.09-.5l.33-.32c.8-.75 1.28-1.38 1.43-2.57a1 1 0 11.68-1.06l-.32.33c-.61.83.08 1.62.29 2.17a1 1 0 11.8.06l.32-.33c.8-.75 1.48-1.18 2.06-1.37a1 1 0 011.09.5l.33-.32c.75.8 1.19 1.58 1.19 2.73zM12 15a3 3 0 100-6 3 3 0 000 6z"/></svg>
+  </button>
+
+  <main class="container">
+    <section class="onboarding" id="onboardingSection">
+      <h2>PR Manager</h2>
+      <p>Enter your invite code and contribution links to track your GitHub and GitLab activity</p>
+      <form class="invite-form" id="inviteForm">
+        <div class="form-group">
+          <label for="inviteCode">Invite Code</label>
+          <input type="text" id="inviteCode" placeholder="Enter invite code" required>
+        </div>
+        <div class="form-group">
+          <label for="githubUsername">GitHub Username or Profile URL</label>
+          <input type="text" id="githubUsername" placeholder="e.g. ishank or https://github.com/ishank" required>
+        </div>
+        <div class="form-group">
+          <label for="gitlabUsername">GitLab Username or Profile URL (optional)</label>
+          <input type="text" id="gitlabUsername" placeholder="e.g. ishangitlab or https://gitlab.com/ishangitlab">
+        </div>
+        <button type="submit" class="btn">Fetch My Contributions</button>
+      </form>
+    </section>
+
+    <section class="dashboard" id="dashboardSection">
+      <h2>Your Contributions</h2>
+      <div class="contributors-section" id="contributorsSection">
+        <table class="contributors-table">
+          <thead>
+            <tr>
+              <th>Profile</th>
+              <th>GitHub</th>
+              <th>GitLab</th>
+              <th>Last Updated</th>
+            </tr>
+          </thead>
+          <tbody>
+          </tbody>
+        </table>
+      </div>
+      <div class="empty-state" id="emptyState" style="display:none;">
+        <svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8zM6 10h4v2H6v-2zm0 4h4v2H6v-2zm0-8h4v2H6V6zm4 8c-1.1 0-2-.9-2-2v-4c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2v4c0 1.1-.9 2 2 2h-4c-1.1 0-2-.9-2-2z"/></svg>
+        <h3>No contributors yet</h3>
+        <p>Enter your invite code above to get started</p>
+      </div>
+      <div class="refresh-section">
+        <button class="refresh-btn" id="refreshBtn" aria-label="Refresh contributions data">
+          <span class="text">Refresh Data</span>
+          <span class="spinner"></span>
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="alert" aria-live="polite"></div>
+
+  <div class="admin-modal" id="adminModal">
+    <div class="admin-modal-content">
+      <h3>Admin Tools</h3>
+      <p>Add new contributor or manage existing ones</p>
+      <form id="adminForm">
+        <div class="form-group">
+          <label for="adminInviteCode">Invite Code</label>
+          <input type="text" id="adminInviteCode" placeholder="e.g. TECH2024" required>
+        </div>
+        <div class="form-group">
+          <label for="adminGitHub">GitHub Username</label>
+          <input type="text" id="adminGitHub" placeholder="e.g. ishank" required>
+        </div>
+        <div class="form-group">
+          <label for="adminGitLab">GitLab Username</label>
+          <input type="text" id="adminGitLab" placeholder="e.g. ishangitlab">
+        </div>
+        <div class="form-group">
+          <label for="adminFullName">Full Name</label>
+          <input type="text" id="adminFullName" placeholder="e.g. Ishan Choudhary" required>
+        </div>
+        <div class="form-group">
+          <label>Role</label>
+          <select id="adminRole" style="width: 100%; padding: 12px; background: var(--bg); border: 1px solid var(--divider); border-radius: 8px; color: var(--text-primary); font-size: 15px;">
+            <option value="contributor">Contributor</option>
+            <option value="admin">Admin</option>
+          </select>
+        </div>
+        <div style="display: flex; gap: 12px; margin-top: 20px;">
+          <button type="submit" class="btn" style="flex: 1;">Add Contributor</button>
+          <button type="button" class="btn btn-secondary" onclick="closeAdminModal()">Cancel</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</body>
+</html>
