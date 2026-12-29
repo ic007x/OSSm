@@ -97,6 +97,9 @@ function setupEventListeners() {
       closeAdminModal();
     }
   });
+
+  // Initialize references after DOM is ready (in init())
+  // Refresh button will be referenced via elements.refreshBtn
 }
 
 // ==========================================
@@ -147,6 +150,86 @@ function toggleTheme() {
 }
 
 // ==========================================
+// Handle Refresh Button Click
+// ==========================================
+
+function handleRefreshClick() {
+  // Check if we have contributors to refresh
+  if (state.contributors.length === 0) {
+    showToast('No contributors to refresh. Please add a user first.', 'info');
+    return;
+  }
+
+  // Show loading state
+  elements.refreshBtn.disabled = true;
+  elements.refreshBtn.innerHTML = `
+    <span class="spinner"></span>
+    Refreshing data...
+  `;
+
+  // Track completion
+  let completed = 0;
+  let total = state.contributors.length;
+  let hasErrors = false;
+
+  // Refresh data for each contributor
+  state.contributors.forEach(contributor => {
+    // Fetch GitHub data
+    const githubPat = state.apiTokens.github;
+    fetchGitHubData(contributor.githubUsername, githubPat)
+      .then(githubData => {
+        // Update contributor with GitHub data
+        contributor.prCount = githubData.prCount;
+        contributor.issueCount = githubData.issueCount;
+        contributor.reviewCount = githubData.reviewCount;
+        completed++;
+        checkCompletion();
+      })
+      .catch(error => {
+        console.error(`Error fetching GitHub data for ${contributor.githubUsername}:`, error);
+        completed++;
+        hasErrors = true;
+        checkCompletion();
+      });
+
+    // Fetch GitLab data
+    fetchGitLabData(contributor.gitlabUsername, githubPat)
+      .then(gitlabData => {
+        // Update contributor with GitLab data
+        contributor.prCount = (contributor.prCount || 0) + gitlabData.prCount;
+        contributor.issueCount = (contributor.issueCount || 0) + gitlabData.issueCount;
+        contributor.reviewCount = (contributor.reviewCount || 0) + gitlabData.reviewCount;
+        completed++;
+        checkCompletion();
+      })
+      .catch(error => {
+        console.error(`Error fetching GitLab data for ${contributor.gitlabUsername}:`, error);
+        completed++;
+        hasErrors = true;
+        checkCompletion();
+      });
+  });
+
+  // Check completion status
+  let isRefreshDone = false;
+  
+  function checkCompletion() {
+    if (completed >= total && !isRefreshDone) {
+      isRefreshDone = true;
+      // Save updated CSV
+      const pat = state.apiTokens.github;
+      saveContributorsToCSV(pat).then(() => {
+        // Reload page to show updated data
+        showToast(hasErrors ? 'Refresh complete with some errors' : 'Data refreshed successfully!', 'success');
+        elements.refreshBtn.disabled = false;
+        elements.refreshBtn.innerHTML = 'Refresh Data';
+        setTimeout(() => { window.location.reload(); }, 2000);
+      });
+    }
+  }
+}
+
+// ==========================================
 // Handle Invite Form Submission
 // ==========================================
 
@@ -188,11 +271,14 @@ async function processUserData(inviteCode, githubUsername, gitlabUsername) {
     const githubUser = parseGitHubUsername(githubUsername);
     const gitlabUser = parseGitLabUsername(gitlabUsername);
 
+    // Get PAT from state (set during admin flow or token entry)
+    const pat = state.apiTokens.github || null;
+
     // Fetch GitHub data
-    const githubData = await fetchGitHubData(githubUser);
+    const githubData = await fetchGitHubData(githubUser, pat);
 
     // Fetch GitLab data
-    const gitlabData = await fetchGitLabData(gitlabUser);
+    const gitlabData = await fetchGitLabData(gitlabUser, pat);
 
     // Create or update contributor
     const contributor = {
@@ -210,8 +296,8 @@ async function processUserData(inviteCode, githubUsername, gitlabUsername) {
     // Add to contributors state
     state.contributors.push(contributor);
 
-    // Save to CSV
-    await saveContributorsToCSV();
+    // Save to CSV (GitHub or localStorage)
+    await saveContributorsToCSV(pat);
 
     // Render contributors
     renderContributors();
@@ -238,22 +324,30 @@ async function processUserData(inviteCode, githubUsername, gitlabUsername) {
 // Fetch GitHub Data
 // ==========================================
 
-async function fetchGitHubData(username) {
+async function fetchGitHubData(username, pat) {
   const url = `${API_BASE.github}/users/${username}/pulls?state=all`;
 
+  const headers = {
+    'Accept': 'application/vnd.github.v3+json',
+  };
+
+  // Add PAT authentication if provided
+  if (pat) {
+    headers['Authorization'] = `token ${pat}`;
+  }
+
   try {
-    const response = await fetch(url, {
-      headers: {
-        'Accept': 'application/vnd.github.v3+json'
-      }
-    });
+    const response = await fetch(url, { headers });
 
     if (response.status === 404) {
       throw new Error(`User ${username} not found on GitHub`);
     }
 
     if (response.status === 403) {
-      throw new Error('API rate limit exceeded or access denied');
+      const rateLimitRemaining = response.headers.get('x-ratelimit-remaining');
+      throw new Error(rateLimitRemaining === '0' 
+        ? 'API rate limit exceeded. Please try again tomorrow.'
+        : 'Access denied. Check your PAT permissions.');
     }
 
     if (!response.ok) {
@@ -263,11 +357,7 @@ async function fetchGitHubData(username) {
     const pulls = await response.json();
 
     const issuesUrl = `${API_BASE.github}/users/${username}/issues?state=all`;
-    const issuesResponse = await fetch(issuesUrl, {
-      headers: {
-        'Accept': 'application/vnd.github.v3+json'
-      }
-    });
+    const issuesResponse = await fetch(issuesUrl, { headers });
 
     const issues = issuesResponse.ok ? await issuesResponse.json() : [];
 
@@ -276,7 +366,17 @@ async function fetchGitHubData(username) {
 
     let reviewCount = 0;
     if (pulls.length > 0) {
-      reviewCount = 0; // Placeholder
+      // Fetch reviews for each PR to get accurate review count
+      let totalReviews = 0;
+      for (const pull of pulls.slice(0, 30)) { // Limit to first 30 to avoid pagination
+        const reviewsUrl = `${API_BASE.github}/repositories/${username}/${pull.base.repo.full_name}/pulls/${pull.number}/reviews`;
+        const reviewsResponse = await fetch(reviewsUrl, { headers });
+        if (reviewsResponse.ok) {
+          const reviews = await reviewsResponse.json();
+          totalReviews += reviews.filter(r => r.state === 'COMMENT' || r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED').length;
+        }
+      }
+      reviewCount = totalReviews;
     }
 
     return {
@@ -296,19 +396,24 @@ async function fetchGitHubData(username) {
 // Fetch GitLab Data
 // ==========================================
 
-async function fetchGitLabData(username) {
+async function fetchGitLabData(username, pat) {
   if (!username) {
     return { prCount: 0, issueCount: 0, reviewCount: 0, gitlabUser: null };
+  }
+
+  const headers = {
+    'Accept': 'application/json'
+  };
+
+  // Add PAT authentication if provided
+  if (pat) {
+    headers['Private-Token'] = pat;
   }
 
   const mrUrl = `${API_BASE.gitlab}/projects/-/merge_requests?author_username=${username}&state=all`;
 
   try {
-    const response = await fetch(mrUrl, {
-      headers: {
-        'Accept': 'application/json'
-      }
-    });
+    const response = await fetch(mrUrl, { headers });
 
     if (response.status === 404) {
       return { prCount: 0, issueCount: 0, reviewCount: 0, gitlabUser: username };
@@ -326,11 +431,7 @@ async function fetchGitLabData(username) {
     const mrCount = mergeRequests.length;
 
     const issuesUrl = `${API_BASE.gitlab}/projects/-/issues?author_username=${username}&state=all`;
-    const issuesResponse = await fetch(issuesUrl, {
-      headers: {
-        'Accept': 'application/json'
-      }
-    });
+    const issuesResponse = await fetch(issuesUrl, { headers });
 
     const issueCount = issuesResponse.ok ? (await issuesResponse.json()).length : 0;
 
@@ -370,10 +471,10 @@ async function loadContributorsFromCSV() {
 }
 
 // ==========================================
-// Save Contributors to CSV/localStorage
+// Save Contributors to GitHub CSV (with localStorage fallback)
 // ==========================================
 
-async function saveContributorsToCSV() {
+async function saveContributorsToCSV(pat) {
   const csvRows = [
     'github_username,full_name,github_profile_url,gitlab_username,gitlab_profile_url,pr_count,issue_count,review_count,last_updated'
   ];
@@ -395,9 +496,140 @@ async function saveContributorsToCSV() {
   });
 
   const csvContent = csvRows.join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
 
+  // Try to commit to GitHub if PAT is provided
+  if (pat) {
+    try {
+      // Get the current file SHA from the repo
+      const repoInfo = window.location.hostname.replace('github.com', '');
+      const apiBase = `https://api.github.com/re/${repoInfo}`;
+
+      // Get current file SHA
+      const readResponse = await fetch(`${apiBase}/contents/data/contributors.csv`, {
+        headers: {
+          'Authorization': `token ${pat}`,
+          'Accept': 'application/vnd.github.v3+json'
+        }
+      });
+
+      let sha;
+      if (readResponse.status === 200) {
+        const data = await readResponse.json();
+        sha = data.sha;
+      } else if (readResponse.status === 404) {
+        // File doesn't exist yet, we'll create it
+        sha = null;
+      } else {
+        throw new Error('Failed to check file existence');
+      }
+
+      // Determine the branch (default to main)
+      const defaultBranchResponse = await fetch(`${apiBase}/git/ref/heads/main`, {
+        headers: {
+          'Authorization': `token ${pat}`,
+          'Accept': 'application/vnd.github.v3+json'
+        }
+      });
+      const branchData = await defaultBranchResponse.json();
+      const branch = branchData.object.type === 'commit' ? 'main' : 'master';
+
+      // Get the commit SHA for the branch
+      const commitResponse = await fetch(`${apiBase}/git/${branch}SHA`, {
+        headers: {
+          'Authorization': `token ${pat}`,
+          'Accept': 'application/vnd.github.v3+json'
+        }
+      });
+      const commitSha = commitResponse.ok ? (await commitResponse.json()).sha : null;
+
+      // Create a new tree with the updated CSV file
+      const baseTreeResponse = await fetch(`${apiBase}/git/trees/${commitSha}?recursive`, {
+        headers: {
+          'Authorization': `token ${pat}`,
+          'Accept': 'application/vnd.github.v3+json'
+        }
+      });
+      const treeData = await baseTreeResponse.json();
+
+      const newTreeEntries = treeData.tree.map(entry => ({
+        path: entry.path,
+        mode: '100644',
+        type: 'blob',
+        sha: entry.sha
+      }));
+      newTreeEntries.push({
+        path: 'data/contributors.csv',
+        mode: '100644',
+        type: 'blob',
+        content: b64EncodeChars(csvContent)
+      });
+
+      // Create the tree
+      const treeResponse = await fetch(`${apiBase}/git/trees`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `token ${pat}`,
+          'Accept': 'application/vnd.github.v3+json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          tree: newTreeEntries,
+          base_tree: commitSha
+        })
+      });
+
+      const treeResult = await treeResponse.json();
+      const newTreeSha = treeResult.tree.sha;
+
+      // Create a new commit
+      const commitMessage = `Update contributors.csv - ${state.contributors.length} contributors`;
+
+      const commitResponse = await fetch(`${apiBase}/git/commits`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `token ${pat}`,
+          'Accept': 'application/vnd.github.v3+json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          message: commitMessage,
+          tree: newTreeSha,
+          parents: [commitSha]
+        })
+      });
+
+      const commitResult = await commitResponse.json();
+
+      // Update the reference to point to the new commit
+      await fetch(`${apiBase}/git/refs/heads/main`, {
+        method: 'PATCH',
+        headers: {
+          'Authorization': `token ${pat}`,
+          'Accept': 'application/vnd.github.v3+json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          sha: commitResult.sha,
+          force: false
+        })
+      });
+
+      console.log('CSV successfully committed to GitHub repo');
+      return; // Success, exit early
+    } catch (error) {
+      console.error('GitHub commit failed, falling back to localStorage:', error);
+      // Fall through to localStorage fallback
+    }
+  }
+
+  // Fallback: Save to localStorage
   localStorage.setItem('pr_contributors', JSON.stringify({ contributors: state.contributors }));
 
-  console.log('CSV would be committed to GitHub repo:');
-  console.log(csvContent);
+  console.log('CSV saved to localStorage (GitHub commit attempted but not available)');
+}
+
+// Helper function to base64 encode content for GitHub API
+function b64EncodeChars(s) {
+  return btoa(encodeURIComponent(s).replace(/%([0-9a-fA-F]{2})/g, match, chr => chr.charCodeAt(0).toString(16).toUpperCase()));
 }
