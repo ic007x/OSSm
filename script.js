@@ -192,22 +192,42 @@ function handleRefreshClick() {
         checkCompletion();
       });
 
-    // Fetch GitLab data
-    fetchGitLabData(contributor.gitlabUsername, githubPat)
-      .then(gitlabData => {
-        // Update contributor with GitLab data
-        contributor.prCount = (contributor.prCount || 0) + gitlabData.prCount;
-        contributor.issueCount = (contributor.issueCount || 0) + gitlabData.issueCount;
-        contributor.reviewCount = (contributor.reviewCount || 0) + gitlabData.reviewCount;
-        completed++;
-        checkCompletion();
-      })
-      .catch(error => {
-        console.error(`Error fetching GitLab data for ${contributor.gitlabUsername}:`, error);
-        completed++;
-        hasErrors = true;
-        checkCompletion();
-      });
+    // Fetch GitLab data for all organizations
+    const { usernames: gitlabUsernames, profiles: gitlabProfiles } = parseGitLabData(
+      contributor.gitlabUsername || ''
+    );
+
+    let gitlabCompleted = 0;
+    let gitlabTotal = gitlabUsernames.length || 1; // At least 1 to trigger completion
+
+    // If no GitLab organizations, just mark as complete
+    if (gitlabUsernames.length === 0) {
+      gitlabCompleted = gitlabTotal;
+    }
+
+    // Fetch data for each GitLab organization
+    gitlabUsernames.forEach((username, index) => {
+      fetchGitLabData(username, githubPat)
+        .then(gitlabData => {
+          // Aggregate counts across all organizations
+          contributor.prCount = (contributor.prCount || 0) + (gitlabData.prCount || 0);
+          contributor.issueCount = (contributor.issueCount || 0) + (gitlabData.issueCount || 0);
+          contributor.reviewCount = (contributor.reviewCount || 0) + (gitlabData.reviewCount || 0);
+          gitlabCompleted++;
+          checkCompletion();
+        })
+        .catch(error => {
+          console.error(`Error fetching GitLab data for ${username}:`, error);
+          gitlabCompleted++;
+          hasErrors = true;
+          checkCompletion();
+        });
+    });
+
+    // If there were no usernames, complete immediately
+    if (gitlabUsernames.length === 0) {
+      checkCompletion();
+    }
   });
 
   // Check completion status
@@ -238,7 +258,12 @@ async function handleInviteSubmit(e) {
 
   const inviteCode = document.getElementById('inviteCode').value.trim();
   const githubUsername = document.getElementById('githubUsername').value.trim();
-  const gitlabUsername = document.getElementById('gitlabUsername').value.trim();
+  const gitlabUsernamesInput = document.getElementById('gitlabUsernames').value.trim();
+
+  // Parse GitLab usernames (comma-separated or single)
+  const gitlabUsernames = gitlabUsernamesInput
+    ? gitlabUsernamesInput.split(',').map(s => s.trim()).filter(s => s)
+    : [];
 
   // Validate inputs
   if (!inviteCode || !githubUsername) {
@@ -269,7 +294,11 @@ async function processUserData(inviteCode, githubUsername, gitlabUsername) {
   try {
     // Parse GitHub username from URL if needed
     const githubUser = parseGitHubUsername(githubUsername);
-    const gitlabUser = parseGitLabUsername(gitlabUsername);
+
+    // Parse GitLab data supporting single or multiple organizations
+    const gitlabParsed = parseGitLabData(gitlabUsername);
+    const gitlabUsernames = gitlabParsed.usernames;
+    const gitlabProfiles = gitlabParsed.profiles;
 
     // Get PAT from state (set during admin flow or token entry)
     const pat = state.apiTokens.github || null;
@@ -277,8 +306,30 @@ async function processUserData(inviteCode, githubUsername, gitlabUsername) {
     // Fetch GitHub data
     const githubData = await fetchGitHubData(githubUser, pat);
 
-    // Fetch GitLab data
-    const gitlabData = await fetchGitLabData(gitlabUser, pat);
+    // Fetch GitLab data for each organization
+    const gitlabCounts = {
+      prCount: 0,
+      issueCount: 0,
+      reviewCount: 0
+    };
+
+    // If no GitLab usernames, set defaults
+    if (gitlabUsernames.length === 0) {
+      gitlabUser = null;
+      gitlabProfile = null;
+    } else {
+      // Fetch data for each GitLab organization
+      await Promise.all(gitlabUsernames.map(async (username, index) => {
+        const gitlabData = await fetchGitLabData(username, pat);
+        gitlabCounts.prCount += gitlabData.prCount || 0;
+        gitlabCounts.issueCount += gitlabData.issueCount || 0;
+        gitlabCounts.reviewCount += gitlabData.reviewCount || 0;
+      }));
+
+      // Use the first username/profile for backward compatibility in the contributor object
+      gitlabUser = gitlabUsernames[0];
+      gitlabProfile = gitlabProfiles[0] || `https://gitlab.com/${gitlabUsernames[0]}`;
+    }
 
     // Create or update contributor
     const contributor = {
@@ -287,9 +338,11 @@ async function processUserData(inviteCode, githubUsername, gitlabUsername) {
       githubUsername: githubUser,
       githubProfile: `https://github.com/${githubUser}`,
       gitlabUsername: gitlabUser,
-      gitlabProfile: gitlabUser ? `https://gitlab.com/${gitlabUser}` : null,
-      ...githubData,
-      ...gitlabData,
+      gitlabProfile: gitlabProfile,
+      // Use aggregated counts from all GitLab organizations
+      prCount: githubData.prCount + gitlabCounts.prCount,
+      issueCount: githubData.issueCount + gitlabCounts.issueCount,
+      reviewCount: githubData.reviewCount + gitlabCounts.reviewCount,
       lastUpdated: new Date().toISOString()
     };
 
@@ -318,6 +371,67 @@ async function processUserData(inviteCode, githubUsername, gitlabUsername) {
       </div>
     `;
   }
+}
+
+// ==========================================
+// Parse GitLab data supporting single or multiple organizations
+// ==========================================
+
+function parseGitLabData(gitlabData) {
+  if (!gitlabData) {
+    return { usernames: [], profiles: [] };
+  }
+
+  // Check if it's a JSON array format (new multi-organization format)
+  if (gitlabData.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(gitlabData);
+      if (Array.isArray(parsed)) {
+        return {
+          usernames: parsed.map(item => {
+            if (typeof item === 'string') return item;
+            if (item.username) return item.username;
+            return '';
+          }).filter(x => x),
+          profiles: parsed.map(item => {
+            if (typeof item === 'string') return item;
+            if (item.profile) return item.profile;
+            if (item.username) return `https://gitlab.com/${item.username}`;
+            return '';
+          }).filter(x => x)
+        };
+      }
+    } catch (e) {
+      console.error('Error parsing GitLab data JSON:', e);
+    }
+  }
+
+  // Fallback: comma-separated format (legacy)
+  const parts = gitlabData.split(',').map(p => p.trim()).filter(p => p);
+
+  return {
+    usernames: parts,
+    profiles: parts.map(p => `https://gitlab.com/${p}`)
+  };
+}
+
+// ==========================================
+// Format GitLab data for CSV (supports multiple organizations)
+// ==========================================
+
+function formatGitLabForCSV(usernames, profiles) {
+  // Store as JSON array for multi-organization support
+  if (usernames.length > 1) {
+    const entries = usernames.map((username, i) => ({
+      username,
+      profile: profiles[i] || `https://gitlab.com/${username}`
+    }));
+    return JSON.stringify(entries);
+  } else if (usernames.length === 1) {
+    // Single organization - store as simple string for backward compatibility
+    return usernames[0] || '';
+  }
+  return '';
 }
 
 // ==========================================
@@ -480,12 +594,16 @@ async function saveContributorsToCSV(pat) {
   ];
 
   state.contributors.forEach(contributor => {
+    const { usernames, profiles } = parseGitLabData(contributor.gitlabUsername || '');
+
     const row = [
       contributor.githubUsername,
       contributor.fullName || '',
       contributor.githubProfile || '',
-      contributor.gitlabUsername || '',
-      contributor.gitlabProfile || '',
+      // Store as JSON array for multi-organization support, or simple string for backward compatibility
+      formatGitLabForCSV(usernames, profiles),
+      // Profile URL(s) - use first profile primarily
+      profiles.length > 0 ? profiles[0] : '',
       contributor.prCount || 0,
       contributor.issueCount || 0,
       contributor.reviewCount || 0,
