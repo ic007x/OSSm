@@ -535,13 +535,13 @@ async function saveContributorsToCSV(pat) {
       const branch = branchData.object.type === 'commit' ? 'main' : 'master';
 
       // Get the commit SHA for the branch
-      const commitResponse = await fetch(`${apiBase}/git/${branch}SHA`, {
+      const commitShaResponse = await fetch(`${apiBase}/git/${branch}SHA`, {
         headers: {
           'Authorization': `token ${pat}`,
           'Accept': 'application/vnd.github.v3+json'
         }
       });
-      const commitSha = commitResponse.ok ? (await commitResponse.json()).sha : null;
+      const commitSha = commitShaResponse.ok ? (await commitShaResponse.json()).sha : null;
 
       // Create a new tree with the updated CSV file
       const baseTreeResponse = await fetch(`${apiBase}/git/trees/${commitSha}?recursive`, {
