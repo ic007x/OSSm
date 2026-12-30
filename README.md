@@ -2,6 +2,44 @@
 
 A static HTML website for open source contributors to track their PRs, issues, and code reviews across GitHub and GitLab. Data stored in CSV format in a public GitHub repo with invite-only access controlled by the admin.
 
+**Live site:** https://ic007x.github.io/OSSm/
+
+## Invite Codes
+
+Access is gated by invite codes defined at the top of `script.js`:
+
+```js
+const INVITE_CODES = [
+  'OSS-INVITE-001',
+  'OSS-INVITE-002',
+  'OSS-INVITE-003'
+];
+```
+
+- Hand one code to each contributor.
+- Codes are matched case-insensitively.
+- To add or remove people, edit that array and redeploy the `gh-pages` branch.
+- Admin tools are reached with `?admin=true` and use the same code list.
+
+## How a Contributor Registers
+
+1. Opens https://ic007x.github.io/OSSm/
+2. Enters: invite code, GitHub username (or profile URL), and optionally one or more GitLab usernames (comma-separated for multiple organizations).
+3. Optional tokens can be pasted in for higher GitHub rate limits and fuller GitLab counts. Tokens live in memory for the tab only — they are never stored.
+4. Counts are fetched and the contributor row is added to the table.
+
+## Token Notes
+
+| Source | Without token | With token |
+|--------|---------------|------------|
+| GitHub | Search API, 10 requests/minute | 30 requests/minute, much higher hourly limit |
+| GitLab | Recent public activity only (events feed) | Not yet wired to all-time endpoints |
+
+GitHub's `/users/{name}/pulls` endpoint returned 404 in testing, so counts come from the
+GitHub Search API (`author:` and `reviewed-by:` qualifiers). GitLab's global
+`/merge_requests?author_username=` endpoint returns 401 anonymously, so the public
+events feed (`/users/{id}/events`) is used instead.
+
 ## Design
 
 - Minimalist Apple aesthetic
@@ -40,29 +78,28 @@ ishanchoudhary007,Ishan Choudhary,https://github.com/ishanchoudhary007,ishan-git
 4. Updated CSV committed back to GitHub (admin manually or via GitHub Action)
 5. Page reloads to show fresh data
 
-## API Integration Plans
+## API Endpoints Used
 
-### GitHub API Endpoints
+### GitHub
 
-- **PRs**: `GET /users/{username}/pulls?state=all`
-- **Issues**: `GET /users/{username}/issues?state=all`
-- **Reviews**: `GET /repositories/{owner}/{repo}/pulls/{pull_number}/reviews`
-- **Auth**: Personal Access Token (PAT) in Authorization header
-- **Rate Limit**: 5000/hour for authenticated users
+- **Account check**: `GET https://api.github.com/users/{username}` (404 → "not found")
+- **PRs authored**: `GET /search/issues?q=author:{username} type:pr`
+- **Issues authored**: `GET /search/issues?q=author:{username} type:issue`
+- **PRs reviewed**: `GET /search/issues?q=reviewed-by:{username} type:pr`
+- **Auth**: optional Personal Access Token in `Authorization: token <pat>`
 
-### GitLab API Endpoints
+### GitLab
 
-- **Merge Requests**: `GET /projects/{project_id}/merge_requests?author_username={username}&state=all`
-- **Issues**: `GET /projects/{project_id}/issues?author_username={username}&state=all`
-- **Project Discovery**: User provides namespace/project name
-- **Auth**: Personal Access Token or OAuth
+- **Account lookup**: `GET https://gitlab.com/api/v4/users?username={username}`
+- **Merge requests created**: `GET /api/v4/users/{id}/events?action=created&target_type=merge_request`
+- **Issues created**: `GET /api/v4/users/{id}/events?action=created&target_type=issue`
+- **Auth**: optional token in `Private-Token` header
 
 ### API Response Handling
 
-- Parse usernames from fetched data
-- Count PRs, issues, reviews per user
-- Handle pagination for large result sets
-- Error responses: user-not-found, auth-invalid, rate-limited
+- Counts come from `total_count` (GitHub Search) and event array length (GitLab)
+- Rate limits surface as readable toasts instead of silent failures
+- Unknown users produce a clear inline error and return to onboarding
 
 ## User Flows
 
