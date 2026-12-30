@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" dir="data-theme">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -71,8 +71,18 @@
           <input type="text" id="githubUsername" placeholder="e.g. ishank or https://github.com/ishank" required>
         </div>
         <div class="form-group">
-          <label for="gitlabUsername">GitLab Username or Profile URL (optional)</label>
-          <input type="text" id="gitlabUsername" placeholder="e.g. ishangitlab or https://gitlab.com/ishangitlab">
+          <label for="gitlabUsernames">GitLab Usernames or Profile URLs (optional, comma-separated for multiple organizations)</label>
+          <input type="text" id="gitlabUsernames" placeholder="e.g. ishangitlab, anotheruser or https://gitlab.com/ishangitlab, https://gitlab.com/anotheruser">
+        </div>
+        <div class="form-group">
+          <label for="githubToken">GitHub Token (optional)</label>
+          <input type="password" id="githubToken" placeholder="ghp_... — raises API limits, never stored" autocomplete="off">
+          <small>Kept in memory for this tab only. Never saved or committed.</small>
+        </div>
+        <div class="form-group">
+          <label for="gitlabToken">GitLab Token (optional)</label>
+          <input type="password" id="gitlabToken" placeholder="glpat-... — required for full GitLab counts" autocomplete="off">
+          <small>Without a token only recent public GitLab activity is counted.</small>
         </div>
         <button type="submit" class="btn">Fetch My Contributions</button>
       </form>
@@ -87,6 +97,9 @@
               <th>Profile</th>
               <th>GitHub</th>
               <th>GitLab</th>
+              <th>PRs</th>
+              <th>Issues</th>
+              <th>Reviews</th>
               <th>Last Updated</th>
             </tr>
           </thead>
@@ -99,11 +112,16 @@
         <h3>No contributors yet</h3>
         <p>Enter your invite code above to get started</p>
       </div>
+      <div class="empty-state" id="loadingState" style="display:none;">
+        <h3>Fetching your contributions...</h3>
+        <p>Please wait while we fetch your GitHub and GitLab data</p>
+      </div>
       <div class="refresh-section">
         <button class="refresh-btn" id="refreshBtn" aria-label="Refresh contributions data">
           <span class="text">Refresh Data</span>
           <span class="spinner"></span>
         </button>
+        <button class="secondary-btn" id="addContributorBtn" type="button">Add Contributor</button>
       </div>
     </section>
   </main>
@@ -145,5 +163,14 @@
       </form>
     </div>
   </div>
+
+  <script src="script.js"></script>
+  <script>
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', init);
+    } else {
+      init();
+    }
+  </script>
 </body>
 </html>
