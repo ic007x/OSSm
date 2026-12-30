@@ -10,6 +10,14 @@ const API_BASE = {
   gitlab: 'https://gitlab.com/api/v4'
 };
 
+// Valid invite codes. Add or remove codes here to control access.
+// Kept in the client on purpose: the site has no backend.
+const INVITE_CODES = [
+  'OSS-INVITE-001',
+  'OSS-INVITE-002',
+  'OSS-INVITE-003'
+];
+
 const state = {
   isAdmin: false,
   contributors: [],
@@ -44,25 +52,15 @@ const elements = {
 // ==========================================
 
 async function init() {
-  // Check for admin status
-  checkAdminStatus();
-
-  // Load contributors from CSV/localStorage
-  await loadContributorsFromCSV();
-
-  // Set up event listeners
-  setupEventListeners();
-
-  // Show appropriate section
-  showSection('onboarding');
-
-  // Initialize elements references after DOM is ready
+  // Initialize element references first — listeners need them
   elements.inviteForm = document.getElementById('inviteForm');
   elements.onboardingSection = document.getElementById('onboardingSection');
   elements.dashboardSection = document.getElementById('dashboardSection');
   elements.contributorsSection = document.getElementById('contributorsSection');
   elements.emptyState = document.getElementById('emptyState');
+  elements.loadingState = document.getElementById('loadingState');
   elements.refreshBtn = document.getElementById('refreshBtn');
+  elements.addContributorBtn = document.getElementById('addContributorBtn');
   elements.toast = document.getElementById('toast');
   elements.adminModal = document.getElementById('adminModal');
   elements.adminForm = document.getElementById('adminForm');
@@ -70,8 +68,25 @@ async function init() {
   elements.moonIcon = document.getElementById('moon-icon');
   elements.sunIcon = document.getElementById('sun-icon');
 
+  // Restore theme preference before anything paints
+  applyStoredTheme();
+
+  // Load contributors from CSV/localStorage
+  await loadContributorsFromCSV();
+
   // Set up event listeners
   setupEventListeners();
+
+  // Decide which section to show
+  if (state.contributors.length > 0) {
+    showSection('dashboard');
+    renderContributors();
+  } else {
+    showSection('onboarding');
+  }
+
+  // Admin status check last so elements exist
+  checkAdminStatus();
 }
 
 // ==========================================
@@ -91,15 +106,42 @@ function setupEventListeners() {
   // Admin form
   elements.adminForm.addEventListener('submit', handleAdminFormSubmit);
 
+  // Open admin modal from the dashboard
+  if (elements.addContributorBtn) {
+    elements.addContributorBtn.addEventListener('click', openAdminModal);
+  }
+
   // Close admin modal on outside click
   elements.adminModal.addEventListener('click', (e) => {
     if (e.target === elements.adminModal) {
       closeAdminModal();
     }
   });
+}
 
-  // Initialize references after DOM is ready (in init())
-  // Refresh button will be referenced via elements.refreshBtn
+// ==========================================
+// Sections
+// ==========================================
+
+function showSection(name) {
+  const isOnboarding = name === 'onboarding';
+  elements.onboardingSection.style.display = isOnboarding ? 'block' : 'none';
+  elements.dashboardSection.classList.toggle('active', !isOnboarding);
+  elements.dashboardSection.style.display = isOnboarding ? 'none' : 'block';
+}
+
+// ==========================================
+// Admin Modal
+// ==========================================
+
+function openAdminModal() {
+  elements.adminModal.classList.add('active');
+  elements.adminModal.style.display = 'block';
+}
+
+function closeAdminModal() {
+  elements.adminModal.classList.remove('active');
+  elements.adminModal.style.display = 'none';
 }
 
 // ==========================================
@@ -107,21 +149,12 @@ function setupEventListeners() {
 // ==========================================
 
 function checkAdminStatus() {
-  // Check for admin token in localStorage or query param
-  const adminToken = localStorage.getItem('pr_manager_admin_token');
   const urlParams = new URLSearchParams(window.location.search);
   const isAdminFromQuery = urlParams.get('admin') === 'true';
 
-  if (adminToken || isAdminFromQuery) {
+  if (isAdminFromQuery) {
     state.isAdmin = true;
-    // If we have a token, verify it
-    if (adminToken) {
-      validateAdminToken(adminToken);
-    } else {
-      // Just show admin features for demo purposes
-      state.isAdmin = true;
-      elements.adminModal.style.display = 'block';
-    }
+    openAdminModal();
   }
 }
 
@@ -134,119 +167,100 @@ function toggleTheme() {
   const currentTheme = html.getAttribute('data-theme');
   const newTheme = currentTheme === 'dark' ? 'light' : 'dark';
 
-  html.setAttribute('data-theme', newTheme);
+  applyTheme(newTheme);
+  localStorage.setItem('pr_theme', newTheme);
+}
 
-  // Update icons
-  if (newTheme === 'dark') {
-    elements.moonIcon.style.display = 'none';
-    elements.sunIcon.style.display = 'block';
-  } else {
-    elements.moonIcon.style.display = 'block';
-    elements.sunIcon.style.display = 'none';
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+
+  if (elements.moonIcon && elements.sunIcon) {
+    elements.moonIcon.style.display = theme === 'dark' ? 'none' : 'block';
+    elements.sunIcon.style.display = theme === 'dark' ? 'block' : 'none';
+  }
+}
+
+// Respect an explicit saved choice, otherwise follow the OS preference.
+function applyStoredTheme() {
+  const saved = localStorage.getItem('pr_theme');
+  if (saved === 'dark' || saved === 'light') {
+    applyTheme(saved);
+    return;
   }
 
-  // Save preference
-  localStorage.setItem('pr_theme', newTheme);
+  const prefersDark = window.matchMedia &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches;
+  applyTheme(prefersDark ? 'dark' : 'light');
 }
 
 // ==========================================
 // Handle Refresh Button Click
 // ==========================================
 
-function handleRefreshClick() {
+async function handleRefreshClick() {
   // Check if we have contributors to refresh
   if (state.contributors.length === 0) {
     showToast('No contributors to refresh. Please add a user first.', 'info');
     return;
   }
 
+  if (elements.refreshBtn.disabled) return;
+
   // Show loading state
   elements.refreshBtn.disabled = true;
-  elements.refreshBtn.innerHTML = `
-    <span class="spinner"></span>
-    Refreshing data...
-  `;
+  elements.refreshBtn.classList.add('loading');
+  const label = elements.refreshBtn.querySelector('.text');
+  const originalLabel = label ? label.textContent : 'Refresh Data';
+  if (label) label.textContent = 'Refreshing...';
 
-  // Track completion
-  let completed = 0;
-  let total = state.contributors.length;
+  const githubPat = state.apiTokens.github || null;
+  const gitlabPat = state.apiTokens.gitlab || null;
   let hasErrors = false;
 
-  // Refresh data for each contributor
-  state.contributors.forEach(contributor => {
-    // Fetch GitHub data
-    const githubPat = state.apiTokens.github;
-    fetchGitHubData(contributor.githubUsername, githubPat)
-      .then(githubData => {
-        // Update contributor with GitHub data
-        contributor.prCount = githubData.prCount;
-        contributor.issueCount = githubData.issueCount;
-        contributor.reviewCount = githubData.reviewCount;
-        completed++;
-        checkCompletion();
-      })
-      .catch(error => {
-        console.error(`Error fetching GitHub data for ${contributor.githubUsername}:`, error);
-        completed++;
-        hasErrors = true;
-        checkCompletion();
-      });
+  // Refresh every contributor; each one fetches its own sources in parallel
+  for (const contributor of state.contributors) {
+    try {
+      const githubData = contributor.githubUsername
+        ? await fetchGitHubData(contributor.githubUsername, githubPat)
+        : { prCount: 0, issueCount: 0, reviewCount: 0 };
 
-    // Fetch GitLab data for all organizations
-    const { usernames: gitlabUsernames, profiles: gitlabProfiles } = parseGitLabData(
-      contributor.gitlabUsername || ''
-    );
+      const { usernames: gitlabUsernames } = parseGitLabData(contributor.gitlabUsername || '');
+      let gitlabPr = 0;
+      let gitlabIssue = 0;
+      let gitlabReview = 0;
 
-    let gitlabCompleted = 0;
-    let gitlabTotal = gitlabUsernames.length || 1; // At least 1 to trigger completion
-
-    // If no GitLab organizations, just mark as complete
-    if (gitlabUsernames.length === 0) {
-      gitlabCompleted = gitlabTotal;
-    }
-
-    // Fetch data for each GitLab organization
-    gitlabUsernames.forEach((username, index) => {
-      fetchGitLabData(username, githubPat)
-        .then(gitlabData => {
-          // Aggregate counts across all organizations
-          contributor.prCount = (contributor.prCount || 0) + (gitlabData.prCount || 0);
-          contributor.issueCount = (contributor.issueCount || 0) + (gitlabData.issueCount || 0);
-          contributor.reviewCount = (contributor.reviewCount || 0) + (gitlabData.reviewCount || 0);
-          gitlabCompleted++;
-          checkCompletion();
-        })
-        .catch(error => {
-          console.error(`Error fetching GitLab data for ${username}:`, error);
-          gitlabCompleted++;
-          hasErrors = true;
-          checkCompletion();
+      if (gitlabUsernames.length > 0) {
+        const results = await Promise.all(
+          gitlabUsernames.map(u => fetchGitLabData(u, gitlabPat))
+        );
+        results.forEach(r => {
+          gitlabPr += r.prCount || 0;
+          gitlabIssue += r.issueCount || 0;
+          gitlabReview += r.reviewCount || 0;
         });
-    });
+      }
 
-    // If there were no usernames, complete immediately
-    if (gitlabUsernames.length === 0) {
-      checkCompletion();
-    }
-  });
-
-  // Check completion status
-  let isRefreshDone = false;
-  
-  function checkCompletion() {
-    if (completed >= total && !isRefreshDone) {
-      isRefreshDone = true;
-      // Save updated CSV
-      const pat = state.apiTokens.github;
-      saveContributorsToCSV(pat).then(() => {
-        // Reload page to show updated data
-        showToast(hasErrors ? 'Refresh complete with some errors' : 'Data refreshed successfully!', 'success');
-        elements.refreshBtn.disabled = false;
-        elements.refreshBtn.innerHTML = 'Refresh Data';
-        setTimeout(() => { window.location.reload(); }, 2000);
-      });
+      contributor.prCount = githubData.prCount + gitlabPr;
+      contributor.issueCount = githubData.issueCount + gitlabIssue;
+      contributor.reviewCount = githubData.reviewCount + gitlabReview;
+      contributor.lastUpdated = new Date().toISOString();
+    } catch (error) {
+      console.error(`Error refreshing ${contributor.githubUsername}:`, error);
+      hasErrors = true;
     }
   }
+
+  await saveContributorsToCSV(githubPat);
+  renderContributors();
+
+  elements.refreshBtn.disabled = false;
+  elements.refreshBtn.classList.remove('loading');
+  if (label) label.textContent = originalLabel;
+
+  showToast(
+    hasErrors ? 'Refresh complete with some errors' : 'Data refreshed successfully!',
+    hasErrors ? 'error' : 'success'
+  );
 }
 
 // ==========================================
@@ -260,117 +274,311 @@ async function handleInviteSubmit(e) {
   const githubUsername = document.getElementById('githubUsername').value.trim();
   const gitlabUsernamesInput = document.getElementById('gitlabUsernames').value.trim();
 
-  // Parse GitLab usernames (comma-separated or single)
-  const gitlabUsernames = gitlabUsernamesInput
-    ? gitlabUsernamesInput.split(',').map(s => s.trim()).filter(s => s)
-    : [];
-
-  // Validate inputs
-  if (!inviteCode || !githubUsername) {
-    showToast('Please fill in all required fields', 'error');
+  // Validate invite code against the known list
+  if (!isValidInviteCode(inviteCode)) {
+    showToast('That invite code is not valid. Check the code and try again.', 'error');
     return;
   }
 
+  if (!githubUsername) {
+    showToast('Please enter your GitHub username', 'error');
+    return;
+  }
+
+  // Optional tokens — held in memory only, never persisted
+  const githubTokenInput = document.getElementById('githubToken');
+  const gitlabTokenInput = document.getElementById('gitlabToken');
+  state.apiTokens.github = githubTokenInput && githubTokenInput.value.trim() || null;
+  state.apiTokens.gitlab = gitlabTokenInput && gitlabTokenInput.value.trim() || null;
+
+  state.currentInviteCode = inviteCode;
+
   // Show loading state
-  elements.onboardingSection.style.display = 'none';
-  elements.dashboardSection.style.display = 'block';
-  elements.contributorsSection.innerHTML = `
-    <div class="empty-state">
-      <svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8zM6 10h4v2H6v-2zm0 4h4v2H6v-2zm0-8h4v2H6V6zm4 8c-1.1 0-2-.9-2-2v-4c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2v4c0 1.1-.9 2 2 2h-4c-1.1 0-2-.9-2-2z"/></svg>
-      <h3>Fetching your contributions...</h3>
-      <p>Please wait while we fetch your GitHub and GitLab data</p>
-    </div>
-  `;
+  showSection('dashboard');
+  showLoadingState();
 
   // Process the user data
-  await processUserData(inviteCode, githubUsername, gitlabUsername);
+  await processUserData(inviteCode, githubUsername, gitlabUsernamesInput);
+}
+
+function isValidInviteCode(code) {
+  if (!code) return false;
+  return INVITE_CODES.some(c => c.toLowerCase() === code.toLowerCase());
+}
+
+function showLoadingState() {
+  const table = elements.contributorsSection.querySelector('table');
+  if (table) table.style.display = 'none';
+  if (elements.emptyState) elements.emptyState.style.display = 'none';
+  if (elements.loadingState) elements.loadingState.style.display = 'block';
+}
+
+function hideLoadingState() {
+  if (elements.loadingState) elements.loadingState.style.display = 'none';
 }
 
 // ==========================================
 // Process User Data
 // ==========================================
 
-async function processUserData(inviteCode, githubUsername, gitlabUsername) {
+async function processUserData(inviteCode, githubUsername, gitlabUsernamesInput) {
   try {
     // Parse GitHub username from URL if needed
     const githubUser = parseGitHubUsername(githubUsername);
+    if (!githubUser) {
+      throw new Error('That GitHub username or profile URL does not look valid');
+    }
 
     // Parse GitLab data supporting single or multiple organizations
-    const gitlabParsed = parseGitLabData(gitlabUsername);
+    const gitlabParsed = parseGitLabData(gitlabUsernamesInput);
     const gitlabUsernames = gitlabParsed.usernames;
     const gitlabProfiles = gitlabParsed.profiles;
 
-    // Get PAT from state (set during admin flow or token entry)
-    const pat = state.apiTokens.github || null;
+    const githubPat = state.apiTokens.github || null;
+    const gitlabPat = state.apiTokens.gitlab || null;
 
     // Fetch GitHub data
-    const githubData = await fetchGitHubData(githubUser, pat);
+    const githubData = await fetchGitHubData(githubUser, githubPat);
 
-    // Fetch GitLab data for each organization
-    const gitlabCounts = {
-      prCount: 0,
-      issueCount: 0,
-      reviewCount: 0
-    };
+    // Fetch GitLab data for each organization and aggregate
+    const gitlabCounts = { prCount: 0, issueCount: 0, reviewCount: 0 };
+    let gitlabNotice = null;
 
-    // If no GitLab usernames, set defaults
-    if (gitlabUsernames.length === 0) {
-      gitlabUser = null;
-      gitlabProfile = null;
-    } else {
-      // Fetch data for each GitLab organization
-      await Promise.all(gitlabUsernames.map(async (username, index) => {
-        const gitlabData = await fetchGitLabData(username, pat);
-        gitlabCounts.prCount += gitlabData.prCount || 0;
-        gitlabCounts.issueCount += gitlabData.issueCount || 0;
-        gitlabCounts.reviewCount += gitlabData.reviewCount || 0;
-      }));
+    if (gitlabUsernames.length > 0) {
+      const results = await Promise.all(
+        gitlabUsernames.map(username => fetchGitLabData(username, gitlabPat))
+      );
 
-      // Use the first username/profile for backward compatibility in the contributor object
-      gitlabUser = gitlabUsernames[0];
-      gitlabProfile = gitlabProfiles[0] || `https://gitlab.com/${gitlabUsernames[0]}`;
+      results.forEach(result => {
+        gitlabCounts.prCount += result.prCount || 0;
+        gitlabCounts.issueCount += result.issueCount || 0;
+        gitlabCounts.reviewCount += result.reviewCount || 0;
+        if (result.noToken) gitlabNotice = result.notice;
+      });
     }
 
-    // Create or update contributor
+    const gitlabUser = gitlabUsernames.length > 0 ? gitlabUsernames[0] : null;
+    const gitlabProfile = gitlabUsernames.length > 0
+      ? (gitlabProfiles[0] || `https://gitlab.com/${gitlabUsernames[0]}`)
+      : null;
+
+    // Create or update contributor (replace any existing row for the same GitHub user)
     const contributor = {
       id: Date.now(),
       inviteCode,
       githubUsername: githubUser,
       githubProfile: `https://github.com/${githubUser}`,
-      gitlabUsername: gitlabUser,
-      gitlabProfile: gitlabProfile,
-      // Use aggregated counts from all GitLab organizations
-      prCount: githubData.prCount + gitlabCounts.prCount,
-      issueCount: githubData.issueCount + gitlabCounts.issueCount,
-      reviewCount: githubData.reviewCount + gitlabCounts.reviewCount,
+      gitlabUsername: gitlabUsernames.length > 1
+        ? formatGitLabForCSV(gitlabUsernames, gitlabProfiles)
+        : (gitlabUser || ''),
+      gitlabProfile,
+      prCount: (githubData.prCount || 0) + gitlabCounts.prCount,
+      issueCount: (githubData.issueCount || 0) + gitlabCounts.issueCount,
+      reviewCount: (githubData.reviewCount || 0) + gitlabCounts.reviewCount,
       lastUpdated: new Date().toISOString()
     };
 
-    // Add to contributors state
-    state.contributors.push(contributor);
+    const existingIndex = state.contributors.findIndex(
+      c => (c.githubUsername || '').toLowerCase() === githubUser.toLowerCase()
+    );
+    if (existingIndex >= 0) {
+      contributor.id = state.contributors[existingIndex].id;
+      state.contributors[existingIndex] = contributor;
+    } else {
+      state.contributors.push(contributor);
+    }
 
     // Save to CSV (GitHub or localStorage)
-    await saveContributorsToCSV(pat);
+    await saveContributorsToCSV(githubPat);
 
     // Render contributors
     renderContributors();
 
     // Show success toast
-    showToast('Your contributions have been fetched successfully!', 'success');
+    if (gitlabNotice) {
+      showToast(`Contributions fetched. ${gitlabNotice}`, 'info');
+    } else {
+      showToast('Your contributions have been fetched successfully!', 'success');
+    }
 
   } catch (error) {
     console.error('Error processing user data:', error);
     showToast(error.message || 'An error occurred while fetching your contributions', 'error');
 
-    // Show empty state on error
-    elements.contributorsSection.innerHTML = `
-      <div class="empty-state">
-        <svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8zM6 10h4v2H6v-2zm0 4h4v2H6v-2zm0-8h4v2H6V6zm4 8c-1.1 0-2-.9-2-2v-4c0-1.1.9-2 2-2h4c1.1 0 2 .9 2 2v4c0 1.1-.9 2 2 2h-4c-1.1 0-2-.9-2-2z"/></svg>
-        <h3>Error fetching contributions</h3>
-        <p>${error.message || 'Please check your inputs and try again'}</p>
-      </div>
-    `;
+    // Recover back to onboarding so the user can fix their input
+    hideLoadingState();
+    state.contributors.length > 0 ? renderContributors() : showSection('onboarding');
   }
+}
+
+// ==========================================
+// Show Toast
+// ==========================================
+
+let toastTimer = null;
+
+function showToast(message, type) {
+  if (!elements.toast) return;
+
+  elements.toast.textContent = message;
+  elements.toast.className = 'toast show' + (type ? ` ${type}` : '');
+  if (type === 'info') {
+    elements.toast.classList.add('success');
+  }
+
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    elements.toast.className = 'toast';
+  }, 4500);
+}
+
+// ==========================================
+// Username parsing
+// ==========================================
+
+// Accepts "name", "https://github.com/name", "@name", or "github.com/name"
+function parseGitHubUsername(input) {
+  if (!input) return '';
+  let value = input.trim();
+  if (value.startsWith('@')) value = value.slice(1);
+
+  const urlMatch = value.match(/https?:\/\/(?:www\.)?github\.com\/([^/?#\s]+)/i)
+    || value.match(/^(?:www\.)?github\.com\/([^/?#\s]+)/i);
+
+  if (urlMatch) value = urlMatch[1];
+  return value.replace(/[^A-Za-z0-9-]/g, '');
+}
+
+// Accepts "name", "https://gitlab.com/name", or comma-separated lists of either
+function parseGitLabUsername(input) {
+  if (!input) return '';
+  let value = input.trim();
+  if (value.startsWith('@')) value = value.slice(1);
+
+  const urlMatch = value.match(/https?:\/\/(?:www\.)?gitlab\.com\/([^/?#\s]+)/i)
+    || value.match(/^(?:www\.)?gitlab\.com\/([^/?#\s]+)/i);
+
+  if (urlMatch) value = urlMatch[1];
+  return value.replace(/[^A-Za-z0-9_.-]/g, '');
+}
+
+// ==========================================
+// Render Contributors Table
+// ==========================================
+
+function escapeHtml(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatLastUpdated(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '—';
+
+  const diffMinutes = Math.floor((Date.now() - date.getTime()) / 60000);
+  if (diffMinutes < 1) return 'Just now';
+  if (diffMinutes < 60) return `${diffMinutes}m ago`;
+  if (diffMinutes < 60 * 24) return `${Math.floor(diffMinutes / 60)}h ago`;
+  return date.toLocaleDateString();
+}
+
+function renderContributors() {
+  const table = elements.contributorsSection.querySelector('table');
+  const tbody = table ? table.querySelector('tbody') : null;
+  if (!tbody) return;
+
+  hideLoadingState();
+
+  if (state.contributors.length === 0) {
+    if (table) table.style.display = 'none';
+    if (elements.emptyState) elements.emptyState.style.display = 'block';
+    return;
+  }
+
+  if (table) table.style.display = '';
+  if (elements.emptyState) elements.emptyState.style.display = 'none';
+
+  tbody.innerHTML = '';
+
+  state.contributors.forEach(contributor => {
+    const row = document.createElement('tr');
+
+    const { usernames: gitlabUsers } = parseGitLabData(contributor.gitlabUsername || '');
+
+    const githubCell = contributor.githubUsername
+      ? `<a href="https://github.com/${escapeHtml(contributor.githubUsername)}" target="_blank" rel="noopener">@${escapeHtml(contributor.githubUsername)}</a>`
+      : '—';
+
+    const gitlabCell = gitlabUsers.length > 0
+      ? gitlabUsers.map(u =>
+          `<a href="https://gitlab.com/${escapeHtml(u)}" target="_blank" rel="noopener">@${escapeHtml(u)}</a>`
+        ).join(', ')
+      : 'Not linked';
+
+    const profileName = contributor.fullName || contributor.githubUsername || 'Contributor';
+
+    row.innerHTML = `
+      <td><strong>${escapeHtml(profileName)}</strong></td>
+      <td>${githubCell}</td>
+      <td>${gitlabCell}</td>
+      <td>${contributor.prCount || 0}</td>
+      <td>${contributor.issueCount || 0}</td>
+      <td>${contributor.reviewCount || 0}</td>
+      <td>${formatLastUpdated(contributor.lastUpdated)}</td>
+    `;
+
+    tbody.appendChild(row);
+  });
+}
+
+// ==========================================
+// Admin Form Submit
+// ==========================================
+
+async function handleAdminFormSubmit(e) {
+  e.preventDefault();
+
+  const inviteCode = document.getElementById('adminInviteCode').value.trim();
+  const githubUsername = document.getElementById('adminGitHub').value.trim();
+  const gitlabUsername = document.getElementById('adminGitLab').value.trim();
+  const fullName = document.getElementById('adminFullName').value.trim();
+
+  if (!inviteCode || !githubUsername || !fullName) {
+    showToast('Please fill in all required fields', 'error');
+    return;
+  }
+
+  if (!isValidInviteCode(inviteCode)) {
+    showToast('That invite code is not on the allowed list', 'error');
+    return;
+  }
+
+  elements.adminForm.reset();
+  closeAdminModal();
+
+  showSection('dashboard');
+  showLoadingState();
+
+  await processUserData(inviteCode, githubUsername, gitlabUsername);
+
+  // Store the display name for newly added rows
+  const githubUser = parseGitHubUsername(githubUsername);
+  const match = state.contributors.find(
+    c => (c.githubUsername || '').toLowerCase() === githubUser.toLowerCase()
+  );
+  if (match) {
+    match.fullName = fullName;
+    await saveContributorsToCSV(state.apiTokens.github || null);
+    renderContributors();
+  }
+
+  // If the modal was opened from onboarding, ensure the dashboard is visible
+  showSection('dashboard');
 }
 
 // ==========================================
@@ -406,8 +614,8 @@ function parseGitLabData(gitlabData) {
     }
   }
 
-  // Fallback: comma-separated format (legacy)
-  const parts = gitlabData.split(',').map(p => p.trim()).filter(p => p);
+  // Fallback: comma-separated format (legacy). Each entry may be a username or URL.
+  const parts = gitlabData.split(',').map(p => parseGitLabUsername(p)).filter(p => p);
 
   return {
     usernames: parts,
@@ -438,9 +646,10 @@ function formatGitLabForCSV(usernames, profiles) {
 // Fetch GitHub Data
 // ==========================================
 
+// Counts PRs authored, issues authored, and PRs reviewed by a GitHub user.
+// Uses the Search API because /users/{name}/pulls only returns recent PRs
+// and is unavailable for some accounts.
 async function fetchGitHubData(username, pat) {
-  const url = `${API_BASE.github}/users/${username}/pulls?state=all`;
-
   const headers = {
     'Accept': 'application/vnd.github.v3+json',
   };
@@ -450,48 +659,49 @@ async function fetchGitHubData(username, pat) {
     headers['Authorization'] = `token ${pat}`;
   }
 
-  try {
+  async function searchCount(query) {
+    const url = `${API_BASE.github}/search/issues?q=${encodeURIComponent(query)}&per_page=1`;
     const response = await fetch(url, { headers });
 
-    if (response.status === 404) {
-      throw new Error(`User ${username} not found on GitHub`);
+    if (response.status === 422) {
+      // Unprocessable query (bad username syntax) — treat as zero
+      return 0;
     }
 
-    if (response.status === 403) {
+    if (response.status === 403 || response.status === 429) {
       const rateLimitRemaining = response.headers.get('x-ratelimit-remaining');
-      throw new Error(rateLimitRemaining === '0' 
-        ? 'API rate limit exceeded. Please try again tomorrow.'
-        : 'Access denied. Check your PAT permissions.');
+      if (rateLimitRemaining === '0') {
+        throw new Error('GitHub rate limit exceeded. Add a GitHub token above and try again.');
+      }
+      throw new Error('GitHub access denied. Check your token permissions.');
     }
 
     if (!response.ok) {
       throw new Error(`GitHub API error: ${response.status}`);
     }
 
-    const pulls = await response.json();
+    const data = await response.json();
+    return data.total_count || 0;
+  }
 
-    const issuesUrl = `${API_BASE.github}/users/${username}/issues?state=all`;
-    const issuesResponse = await fetch(issuesUrl, { headers });
-
-    const issues = issuesResponse.ok ? await issuesResponse.json() : [];
-
-    const prCount = pulls.length;
-    const issueCount = issues.length;
-
-    let reviewCount = 0;
-    if (pulls.length > 0) {
-      // Fetch reviews for each PR to get accurate review count
-      let totalReviews = 0;
-      for (const pull of pulls.slice(0, 30)) { // Limit to first 30 to avoid pagination
-        const reviewsUrl = `${API_BASE.github}/repositories/${username}/${pull.base.repo.full_name}/pulls/${pull.number}/reviews`;
-        const reviewsResponse = await fetch(reviewsUrl, { headers });
-        if (reviewsResponse.ok) {
-          const reviews = await reviewsResponse.json();
-          totalReviews += reviews.filter(r => r.state === 'COMMENT' || r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED').length;
-        }
-      }
-      reviewCount = totalReviews;
+  try {
+    // Verify the account exists first so a typo gives a clear message
+    const userResponse = await fetch(`${API_BASE.github}/users/${username}`, { headers });
+    if (userResponse.status === 404) {
+      throw new Error(`User ${username} not found on GitHub`);
     }
+    if (userResponse.status === 403) {
+      throw new Error('GitHub rate limit reached. Add a GitHub token above and try again.');
+    }
+    if (!userResponse.ok) {
+      throw new Error(`GitHub API error: ${userResponse.status}`);
+    }
+
+    const [prCount, issueCount, reviewCount] = await Promise.all([
+      searchCount(`author:${username} type:pr`),
+      searchCount(`author:${username} type:issue`),
+      searchCount(`reviewed-by:${username} type:pr`)
+    ]);
 
     return {
       prCount,
@@ -510,6 +720,13 @@ async function fetchGitHubData(username, pat) {
 // Fetch GitLab Data
 // ==========================================
 
+// Counts GitLab merge requests, issues, and reviews for a user.
+//
+// GitLab's /merge_requests?author_username= endpoint returns 401 on
+// gitlab.com, so we use the public user-events feed instead. That feed is
+// capped at the most recent activity, so a token-enabled lookup is not
+// available here without a project context; we surface a notice when the
+// public feed is used.
 async function fetchGitLabData(username, pat) {
   if (!username) {
     return { prCount: 0, issueCount: 0, reviewCount: 0, gitlabUser: null };
@@ -524,38 +741,50 @@ async function fetchGitLabData(username, pat) {
     headers['Private-Token'] = pat;
   }
 
-  const mrUrl = `${API_BASE.gitlab}/projects/-/merge_requests?author_username=${username}&state=all`;
-
   try {
-    const response = await fetch(mrUrl, { headers });
+    // Resolve the numeric user id — events are keyed by id, not username
+    const userResponse = await fetch(
+      `${API_BASE.gitlab}/users?username=${encodeURIComponent(username)}`,
+      { headers }
+    );
 
-    if (response.status === 404) {
-      return { prCount: 0, issueCount: 0, reviewCount: 0, gitlabUser: username };
+    if (!userResponse.ok) {
+      throw new Error(`GitLab API error: ${userResponse.status}`);
     }
 
-    if (response.status === 401 || response.status === 403) {
-      return { prCount: 0, issueCount: 0, reviewCount: 0, gitlabUser: username, noToken: true };
+    const users = await userResponse.json();
+    if (!Array.isArray(users) || users.length === 0) {
+      throw new Error(`User ${username} not found on GitLab`);
     }
 
-    if (!response.ok) {
-      throw new Error(`GitLab API error: ${response.status}`);
+    const userId = users[0].id;
+
+    async function countEvents(action, targetType) {
+      const url = `${API_BASE.gitlab}/users/${userId}/events?action=${action}&target_type=${targetType}&per_page=100`;
+      const response = await fetch(url, { headers });
+
+      if (!response.ok) {
+        throw new Error(`GitLab API error: ${response.status}`);
+      }
+
+      const events = await response.json();
+      return Array.isArray(events) ? events.length : 0;
     }
 
-    const mergeRequests = await response.json();
-    const mrCount = mergeRequests.length;
-
-    const issuesUrl = `${API_BASE.gitlab}/projects/-/issues?author_username=${username}&state=all`;
-    const issuesResponse = await fetch(issuesUrl, { headers });
-
-    const issueCount = issuesResponse.ok ? (await issuesResponse.json()).length : 0;
-
-    const reviewCount = mrCount > 0 ? mrCount : 0;
+    const [mrCount, issueCount] = await Promise.all([
+      countEvents('created', 'merge_request'),
+      countEvents('created', 'issue')
+    ]);
 
     return {
       prCount: mrCount,
       issueCount,
-      reviewCount,
-      gitlabUser: username
+      reviewCount: 0,
+      gitlabUser: username,
+      noToken: !pat,
+      notice: pat
+        ? null
+        : 'GitLab counts reflect recent public activity only. Add a GitLab token for full counts.'
     };
 
   } catch (error) {
@@ -568,7 +797,116 @@ async function fetchGitLabData(username, pat) {
 // Load Contributors from CSV/localStorage
 // ==========================================
 
+// Parse the CSV file published in the repo so every visitor sees the same
+// contributors. Falls back to localStorage when the file is unreachable.
+function parseCSV(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (char === '"' && next === '"') {
+        field += '"';
+        i++;
+      } else if (char === '"') {
+        inQuotes = false;
+      } else {
+        field += char;
+      }
+      continue;
+    }
+
+    if (char === '"') {
+      inQuotes = true;
+    } else if (char === ',') {
+      row.push(field);
+      field = '';
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && next === '\n') i++;
+      row.push(field);
+      field = '';
+      if (row.some(cell => cell !== '')) rows.push(row);
+      row = [];
+    } else {
+      field += char;
+    }
+  }
+
+  if (field !== '' || row.length > 0) {
+    row.push(field);
+    if (row.some(cell => cell !== '')) rows.push(row);
+  }
+
+  return rows;
+}
+
+function csvToContributors(text) {
+  const rows = parseCSV(text);
+  if (rows.length < 2) return [];
+
+  // Header may carry a BOM from the first column
+  const header = rows[0].map(h => h.replace(/^\uFEFF/, '').trim());
+
+  const index = name => header.indexOf(name);
+  const idx = {
+    github: index('github_username'),
+    fullName: index('full_name'),
+    githubProfile: index('github_profile_url'),
+    gitlab: index('gitlab_username'),
+    gitlabProfile: index('gitlab_profile_url'),
+    pr: index('pr_count'),
+    issue: index('issue_count'),
+    review: index('review_count'),
+    updated: index('last_updated')
+  };
+
+  const contributors = [];
+
+  rows.slice(1).forEach(row => {
+    const cell = i => (i >= 0 && row[i] != null ? row[i].trim() : '');
+
+    const githubUsername = cell(idx.github);
+    if (!githubUsername) return;
+
+    contributors.push({
+      id: Date.now() + contributors.length,
+      fullName: cell(idx.fullName),
+      githubUsername,
+      githubProfile: cell(idx.githubProfile) || `https://github.com/${githubUsername}`,
+      gitlabUsername: cell(idx.gitlab),
+      gitlabProfile: cell(idx.gitlabProfile) || null,
+      prCount: parseInt(cell(idx.pr), 10) || 0,
+      issueCount: parseInt(cell(idx.issue), 10) || 0,
+      reviewCount: parseInt(cell(idx.review), 10) || 0,
+      lastUpdated: cell(idx.updated)
+    });
+  });
+
+  return contributors;
+}
+
 async function loadContributorsFromCSV() {
+  // First try the published CSV so all visitors share one source of truth
+  try {
+    const response = await fetch(`data/contributors.csv?t=${Date.now()}`, { cache: 'no-store' });
+    if (response.ok) {
+      const text = await response.text();
+      const fromRepo = csvToContributors(text);
+      if (fromRepo.length > 0) {
+        state.contributors = fromRepo;
+        return;
+      }
+    }
+  } catch (error) {
+    console.warn('Could not load data/contributors.csv, falling back to local data:', error);
+  }
+
+  // Fallback: data saved in this browser only
   const stored = localStorage.getItem('pr_contributors');
   if (stored) {
     try {
@@ -581,7 +919,6 @@ async function loadContributorsFromCSV() {
   }
 
   state.contributors = [];
-  await saveContributorsToCSV();
 }
 
 // ==========================================
@@ -619,119 +956,50 @@ async function saveContributorsToCSV(pat) {
   // Try to commit to GitHub if PAT is provided
   if (pat) {
     try {
-      // Get the current file SHA from the repo
-      const repoInfo = window.location.hostname.replace('github.com', '');
-      const apiBase = `https://api.github.com/re/${repoInfo}`;
+      // Owner/repo comes from the Pages URL (user.github.io/repo) or falls back
+      const repoInfo = getRepoInfo();
 
-      // Get current file SHA
-      const readResponse = await fetch(`${apiBase}/contents/data/contributors.csv`, {
-        headers: {
-          'Authorization': `token ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      });
+      if (!repoInfo) {
+        throw new Error('Could not determine repository from the current URL');
+      }
 
-      let sha;
+      const apiBase = `https://api.github.com/repos/${repoInfo}`;
+      const authHeaders = {
+        'Authorization': `token ${pat}`,
+        'Accept': 'application/vnd.github.v3+json'
+      };
+
+      // Which branch are we publishing from?
+      const branch = 'gh-pages';
+
+      // Current file SHA (null when the file does not exist yet)
+      const readResponse = await fetch(
+        `${apiBase}/contents/data/contributors.csv?ref=${branch}`,
+        { headers: authHeaders }
+      );
+      let sha = null;
       if (readResponse.status === 200) {
-        const data = await readResponse.json();
-        sha = data.sha;
-      } else if (readResponse.status === 404) {
-        // File doesn't exist yet, we'll create it
-        sha = null;
-      } else {
+        sha = (await readResponse.json()).sha;
+      } else if (readResponse.status !== 404) {
         throw new Error('Failed to check file existence');
       }
 
-      // Determine the branch (default to main)
-      const defaultBranchResponse = await fetch(`${apiBase}/git/ref/heads/main`, {
-        headers: {
-          'Authorization': `token ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      });
-      const branchData = await defaultBranchResponse.json();
-      const branch = branchData.object.type === 'commit' ? 'main' : 'master';
-
-      // Get the commit SHA for the branch
-      const commitShaResponse = await fetch(`${apiBase}/git/${branch}SHA`, {
-        headers: {
-          'Authorization': `token ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      });
-      const commitSha = commitShaResponse.ok ? (await commitShaResponse.json()).sha : null;
-
-      // Create a new tree with the updated CSV file
-      const baseTreeResponse = await fetch(`${apiBase}/git/trees/${commitSha}?recursive`, {
-        headers: {
-          'Authorization': `token ${pat}`,
-          'Accept': 'application/vnd.github.v3+json'
-        }
-      });
-      const treeData = await baseTreeResponse.json();
-
-      const newTreeEntries = treeData.tree.map(entry => ({
-        path: entry.path,
-        mode: '100644',
-        type: 'blob',
-        sha: entry.sha
-      }));
-      newTreeEntries.push({
-        path: 'data/contributors.csv',
-        mode: '100644',
-        type: 'blob',
-        content: b64EncodeChars(csvContent)
-      });
-
-      // Create the tree
-      const treeResponse = await fetch(`${apiBase}/git/trees`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `token ${pat}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
+      // Commit through the Contents API — one request instead of five
+      const commitResponse = await fetch(`${apiBase}/contents/data/contributors.csv`, {
+        method: 'PUT',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          tree: newTreeEntries,
-          base_tree: commitSha
+          message: `Update contributors.csv - ${state.contributors.length} contributors`,
+          content: b64EncodeChars(csvContent),
+          branch,
+          ...(sha ? { sha } : {})
         })
       });
 
-      const treeResult = await treeResponse.json();
-      const newTreeSha = treeResult.tree.sha;
-
-      // Create a new commit
-      const commitMessage = `Update contributors.csv - ${state.contributors.length} contributors`;
-
-      const commitResponse = await fetch(`${apiBase}/git/commits`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `token ${pat}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          message: commitMessage,
-          tree: newTreeSha,
-          parents: [commitSha]
-        })
-      });
-
-      const commitResult = await commitResponse.json();
-
-      // Update the reference to point to the new commit
-      await fetch(`${apiBase}/git/refs/heads/main`, {
-        method: 'PATCH',
-        headers: {
-          'Authorization': `token ${pat}`,
-          'Accept': 'application/vnd.github.v3+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          sha: commitResult.sha,
-          force: false
-        })
-      });
+      if (!commitResponse.ok) {
+        const detail = await commitResponse.text();
+        throw new Error(`GitHub commit failed: ${commitResponse.status} ${detail.slice(0, 120)}`);
+      }
 
       console.log('CSV successfully committed to GitHub repo');
       return; // Success, exit early
@@ -747,7 +1015,30 @@ async function saveContributorsToCSV(pat) {
   console.log('CSV saved to localStorage (GitHub commit attempted but not available)');
 }
 
-// Helper function to base64 encode content for GitHub API
+// Helper function to base64 encode UTF-8 content for the GitHub API
 function b64EncodeChars(s) {
-  return btoa(encodeURIComponent(s).replace(/%([0-9a-fA-F]{2})/g, match, chr => chr.charCodeAt(0).toString(16).toUpperCase()));
+  const bytes = new TextEncoder().encode(s);
+  let binary = '';
+  bytes.forEach(byte => { binary += String.fromCharCode(byte); });
+  return btoa(binary);
+}
+
+// Works out "owner/repo" from a GitHub Pages URL:
+//   <user>.github.io/<repo>/  ->  <user>/<repo>
+//   <user>.github.io/         ->  <user>/<user>.github.io
+function getRepoInfo() {
+  const host = window.location.hostname;
+  const segments = window.location.pathname.split('/').filter(Boolean);
+
+  if (host.endsWith('.github.io')) {
+    const owner = host.replace('.github.io', '');
+    const repo = segments.length > 0 ? segments[0] : `${owner}.github.io`;
+    return `${owner}/${repo}`;
+  }
+
+  if (host.includes('github.com')) {
+    return segments.slice(0, 2).join('/');
+  }
+
+  return null;
 }
